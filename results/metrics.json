@@ -1,0 +1,12 @@
+{
+  "epoch": 16,
+  "parameters": 485322,
+  "val_accuracy": 0.8492,
+  "n": 10000,
+  "correct": 8454,
+  "accuracy": 0.8454,
+  "cross_entropy": 0.45310571789741516,
+  "macro_precision": 0.8449373342787965,
+  "macro_recall": 0.8454,
+  "macro_f1": 0.8449756081838056
+}

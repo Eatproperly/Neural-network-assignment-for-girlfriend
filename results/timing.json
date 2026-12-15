@@ -1,0 +1,6 @@
+{
+  "threads": 4,
+  "warmup": 30,
+  "repeats": 300,
+  "median_ms": 0.758508
+}

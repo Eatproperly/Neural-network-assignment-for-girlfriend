@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CIFAR-10 · 图像分类实验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f9;color:#172238;font:15px/1.55 "Noto Sans CJK SC","Microsoft Yahei",sans-serif}
+main{max-width:1010px;width:93%;margin:0 auto}header,.row,.line,.top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:23px 0;border-bottom:1px solid #ccd5e3;font:600 14px monospace;letter-spacing:1px}
+header span{color:#186350;letter-spacing:0;font:14px sans-serif}header span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#208b69;margin-right:7px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:.02em;margin:0}h2{font-size:18px;margin:0}p{margin:4px 0;color:#54627b}
+.top{margin:26px 0 22px;flex-wrap:wrap}button{background:white;border:1px solid #ced6e5;color:#263953;font:inherit;cursor:pointer;border-radius:8px;padding:9px 16px}
+button:hover{background:#edf4ff;border-color:#3768cf}button[aria-pressed=true],#pick{background:#2253bf;color:white;border-color:#2253bf}
+.grid{background:white;border:1px solid #d9e0ec;display:grid;grid-template-columns:40% 60%;border-radius:16px;overflow:hidden;box-shadow:0 6px 15px #1c355407}
+.viewer{padding:20px 28px;background:#e8edf5;text-align:center}.viewer canvas{display:block;width:100%;max-width:268px;margin:0 auto 14px;border-radius:7px;image-rendering:pixelated}
+.viewer .row{justify-content:center;flex-wrap:wrap;gap:5px 14px}
+#caption{font-size:14px;color:#445574}
+.panel{padding:26px 34px}#decision{color:#1d4db3;font-size:32px;font-weight:700}.tag{font-size:13px;color:#455977;background:#f0f4fa;border-radius:6px;padding:4px 10px}
+#bars{margin:18px 0 14px}.line{margin:10px 0 5px}.bar{height:8px;border-radius:5px;background:#edf1f6;overflow:hidden}.bar div{height:100%;background:#879ec4}.bar:nth-child(2) div{background:#295ed0}
+.line b{font:600 16px monospace}.panel p{font-size:13px}section{margin:21px 0}#groups{display:grid;grid-template-columns:repeat(10,1fr);gap:7px;margin-top:10px}#groups button{padding:9px 4px}
+#strip{margin-top:10px;display:flex;gap:9px;flex-wrap:wrap}#strip button{padding:4px;border-radius:6px}#strip canvas{width:62px;display:block;image-rendering:pixelated}footer{margin:20px 0;color:#58677f;font-size:13px}
+@media(max-width:700px){.grid{display:block}.top{margin:15px 0}.viewer{padding:12px}.viewer canvas{width:170px;margin:0 auto 8px}.panel{padding:12px 16px}#decision{font-size:25px}#bars{margin:10px 0}#groups{grid-template-columns:repeat(5,1fr)}#strip canvas{width:48px}.tag{font-size:12px}.top p{font-size:13px}header{padding:14px 0;font-size:12px}#pick{font-size:14px;padding:7px 14px}}
+</style>
+<main>
+<header>CIFAR–10　 /　 RESNET <span>离线推理</span></header>
+<div class="top"><div><h1>图像分类实验</h1><p>选择测试图，或用自己的图片试一试。图片只在本机处理。</p></div>
+<button id="pick">选择本地图片</button><input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden></div>
+<div class="grid">
+<div class="viewer"><canvas id="image" width="32" height="32" aria-label="模型输入图"></canvas><div id="caption"></div></div>
+<div class="panel">
+<div class="row"><h2>模型预测</h2><span class="tag" id="info"></span></div>
+<div class="row" aria-live="polite"><div id="decision"></div><span id="verdict"></span></div>
+<div id="bars"></div><p>条形表示 Softmax 概率最高的三类。模型只能从十类中选择，即使输入其他物体，也会给出一个分类。</p>
+</div></div>
+<section><div class="row"><h2>按真实类别选图</h2><button id="next">下一张 →</button></div><div id="groups"></div><div id="strip"></div></section>
+<footer>样本取自 CIFAR-10 测试集，每类选取前六张和前两张误判图，去除重复。此处的样本比例不代表整体准确率。外部图片缩放到 32 × 32 像素后分类。</footer>
+</main>
+<script>
+"use strict";
+const data=__MODEL__;
+const $=id=>document.getElementById(id);
+const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const packed=new DataView(decode(data.weights).buffer);
+const w=Float32Array.from({length:packed.byteLength/4},(_,i)=>packed.getFloat32(4*i,true));
+// 使用误差函数的多项式近似，匹配 PyTorch GELU 的默认定义。
+function gelu(x){
+  const u=Math.abs(x)/Math.SQRT2,t=1/(1+.3275911*u);
+  const erf=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-u*u);
+  return .5*x*(1+Math.sign(x)*erf);
+}
+function predict(rgb){
+  let a=new Float32Array(3072),offset=0;
+  for(let y=0;y<32;y++)for(let x=0;x<32;x++)for(let c=0;c<3;c++){
+    const k=((y>>1)*16+(x>>1))*12+c*4+2*(y%2)+x%2;
+    a[k]=(rgb[(y*32+x)*3+c]/255-data.mean[c])/data.std[c];
+  }
+  // 输入和输出采用 HWC 顺序。导出时已经把批归一化参数并入卷积。
+  function conv(v,h,cin,cout,stride,skip){
+    const n=h/stride,out=new Float32Array(n*n*cout);
+    const bias=offset+9*cin*cout;
+    for(let i=0;i<n;i++)for(let j=0;j<n;j++)for(let c=0;c<cout;c++){
+      const oi=(i*n+j)*cout+c;
+      let val=w[bias+c];
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        const y=i*stride+dy,x=j*stride+dx;
+        if(y<0||x<0||y>=h||x>=h)continue;
+        const base=(y*h+x)*cin,wt=offset+(9*c+dy*3+dx+4)*cin;
+        for(let k=0;k<cin;k++)val+=v[base+k]*w[wt+k];
+      }
+      out[oi]=gelu(skip?val+skip[oi]:val);
+    }
+    offset=bias+cout;
+    return out;
+  }
+  let h=16,cin=12;
+  for(const c of [32,64,128]){
+    const stride=c===32?1:2;
+    const x=conv(a,h,cin,c,stride,null);
+    h/=stride;cin=c;
+    a=conv(conv(x,h,c,c,1,null),h,c,c,1,x);
+  }
+  const avg=new Float32Array(128);
+  for(let i=0;i<a.length;i++)avg[i%128]+=a[i]/16;
+  const logits=Array.from({length:10},(_,i)=>avg.reduce((s,x,j)=>s+x*w[offset+128*i+j],w[offset+1280+i]));
+  const peak=Math.max(...logits),exp=logits.map(x=>Math.exp(x-peak)),sum=exp.reduce((a,b)=>a+b);
+  return exp.map(x=>x/sum);
+}
+function draw(canvas,rgb){
+  canvas.width=canvas.height=32;
+  const ctx=canvas.getContext('2d'),im=ctx.createImageData(32,32);
+  for(let i=0;i<1024;i++)im.data.set([rgb[3*i],rgb[3*i+1],rgb[3*i+2],255],4*i);
+  ctx.putImageData(im,0,0);
+}
+function show(rgb,y){
+  const prob=predict(rgb),order=prob.map((_,i)=>i).sort((i,j)=>prob[j]-prob[i]);
+  $('decision').textContent=data.classes[order[0]];
+  $('verdict').textContent=y===null?'自选图片':(y===order[0]?'预测正确':'预测错误');
+  $('verdict').style.color=y===null?'#405777':(y===order[0]?'#176445':'#ae3322');
+  $('bars').innerHTML=order.slice(0,3).map(i=>'<div class="line">'+data.classes[i]+'<b>'+(100*prob[i]).toFixed(2)+'%</b></div><div class="bar"><div style="width:'+prob[i]*100+'%"></div></div>').join('');
+}
+let cls=0,num=0,request=0;
+function mark(parent,index){
+  Array.from($(parent).children).forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)));
+}
+function select(i){
+  request++;num=i;
+  const [id,encoded]=data.samples[cls][i],rgb=decode(encoded);
+  mark('groups',cls);mark('strip',num);
+  $('caption').textContent='测试图 #'+id+'　·　真实类别　'+data.classes[cls];
+  draw($('image'),rgb);show(rgb,cls);
+}
+function group(i){
+  cls=i;$('strip').replaceChildren();
+  data.samples[i].forEach(([id,s],j)=>{
+    const b=document.createElement('button'),canvas=document.createElement('canvas');
+    b.setAttribute('aria-label','样本 '+id);b.onclick=()=>select(j);
+    draw(canvas,decode(s));b.append(canvas);$('strip').append(b);
+  });select(0);
+}
+data.classes.forEach((c,i)=>{
+  const b=document.createElement('button');b.textContent=c;b.onclick=()=>group(i);$('groups').append(b);
+});
+$('info').textContent='第 '+data.epoch+' 轮　·　32 × 32 RGB';
+$('next').onclick=()=>select((num+1)%data.samples[cls].length);
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  const ticket=++request;e.target.value='';
+  try{
+    const img=await createImageBitmap(file);
+    if(ticket!==request){img.close();return}
+    const g=$('image').getContext('2d');
+    g.fillStyle='white';g.fillRect(0,0,32,32);g.imageSmoothingQuality='high';
+    g.drawImage(img,0,0,32,32);img.close();
+    const rgb=g.getImageData(0,0,32,32).data.filter((_,i)=>i%4!==3);
+    $('caption').textContent='本地图片　·　32 × 32 像素';
+    mark('groups',-1);mark('strip',-1);show(rgb,null);
+  }catch{if(ticket===request)alert('无法读取图片，请尝试 PNG 或 JPEG 格式。')}
+};
+group(0);
+</script>
+</html>
