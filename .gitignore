@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+runs/
+data/raw/
+*.tmp
+.DS_Store
